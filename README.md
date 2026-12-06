@@ -77,6 +77,8 @@ and explanation, and the Quick start above is the starting point. What remains i
 - [View a run's metrics and samples](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/view-a-run.md)
 - [Run the checks](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/run-the-checks.md)
 - [Add a model family](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/add-a-model-family.md)
+- [Reproduce the Qwen4 n-gram examples](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/qwen4-ngram-rows.md)
+  (needs only the tokenizer file)
 
 **Reference**, to look something up:
 
@@ -89,6 +91,8 @@ and explanation, and the Quick start above is the starting point. What remains i
 
 - [GPT-2 model](https://github.com/bwu1234/llm-training/blob/main/docs/gpt2.md): structure, tensor flow, preset sizes, and the GPT-2 small recipe
 - [Qwen3-0.6B base model](https://github.com/bwu1234/llm-training/blob/main/docs/qwen3.md): how it differs from GPT-2, weights, and verification
+- [Qwen4-35B-A3B architecture](https://github.com/bwu1234/llm-training/blob/main/docs/qwen4.md): how Qwen4 differs from Qwen3, from
+  the release's config, weight shapes and reference code (documentation only, not implemented)
 - [Training loop](https://github.com/bwu1234/llm-training/blob/main/docs/training-loop.md): what one update does, the schedule, resume, and how to
   read the evaluation metrics
 - [Continued pretraining and SFT](https://github.com/bwu1234/llm-training/blob/main/docs/finetuning.md): starting weights, recipes and their
