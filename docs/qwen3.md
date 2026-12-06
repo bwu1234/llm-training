@@ -67,12 +67,12 @@ tokens.
 
 ```mermaid
 flowchart TD
-    A["Token IDs [B, T]"] --> B["Token embedding: 151,936 × 1,024"]
+    A["Token IDs [B, T]"] --> B["Look up each ID's row in the embedding table (151,936 × 1,024): [B, T, 1,024]"]
     B --> F["Transformer blocks: 28"]
     M["Causal mask, built once per forward pass"] --> F
     R["RoPE tables cos and sin: 40,960 × 128, built with the model"] --> F
     F --> G["Final RMSNorm"]
-    G --> H["Vocabulary projection, tied to the token embedding"]
+    G --> H["Vocabulary projection: 1,024 to 151,936, tied to the embedding table"]
     H --> I["Next-token logits [B, T, 151,936]"]
 ```
 
@@ -136,6 +136,69 @@ With `attn_impl: sdpa`, the default in the recipes, PyTorch's fused kernel compu
 mask, softmax and weighted sum in one call, without materializing the `[T, T]` matrix. During
 cached decoding, the new keys and values are appended to the cache before the K/V heads are
 repeated.
+
+## End to end
+
+The diagrams above joined into one path, at the sizes of the 0.6B preset, with layer 0
+drawn out in full. The dotted arrows are the residual connections. The
+[GPT-2](gpt2.md#end-to-end) and [Qwen4](qwen4.md#end-to-end) guides draw their models the
+same way, for comparison.
+
+```mermaid
+flowchart TD
+    ID["Token IDs [B, T]"] --> EMB["Look up each ID's row in the embedding table (151,936 × 1,024): [B, T, 1,024]"]
+    EMB -->|"x [B, T, 1,024]"| N1
+
+    subgraph L0["Layer 0"]
+        N1["RMSNorm, scale only"]
+        QP["W_query: 1,024 → 2,048 (16 heads × 128)"]
+        KV["W_key, W_value: 1,024 → 1,024 each (8 heads × 128)"]
+        QK["RMSNorm each query and key head. RoPE on all 128 channels, θ = 10⁶, from tables built once with the model (40,960 × 128)"]
+        RP["Repeat each key and value head for its 2 query heads"]
+        AT["Causal attention: softmax(QKᵀ / √128) · V. Join the 16 heads: [B, T, 2,048]"]
+        AO["out_proj: 2,048 → 1,024"]
+        R1["Add: x + attention output"]
+        N2["RMSNorm, scale only"]
+        F1["fc1: 1,024 → 3,072"]
+        F2["fc2: 1,024 → 3,072"]
+        SW["SiLU(fc1) × fc2, element-wise"]
+        F3["fc3: 3,072 → 1,024"]
+        R2["Add: x + feed-forward output"]
+        N1 --> QP
+        N1 --> KV
+        QP -->|queries| QK
+        KV -->|keys| QK
+        QK -->|keys| RP
+        KV -->|values| RP
+        QK -->|queries| AT
+        RP --> AT
+        AT --> AO
+        AO --> R1
+        R1 -->|"x [B, T, 1,024]"| N2
+        N2 --> F1
+        N2 --> F2
+        F1 --> SW
+        F2 --> SW
+        SW -->|"[B, T, 3,072]"| F3
+        F3 --> R2
+        R1 -.->|x| R2
+    end
+
+    EMB -.->|x| R1
+    R2 -->|"[B, T, 1,024]"| L1["Layers 1–27: the same, each with its own weights"]
+    L1 --> FN["Final RMSNorm"]
+    FN --> HEAD["Vocabulary projection: 1,024 to 151,936, tied to the embedding table"]
+    HEAD --> LOG["Next-token logits [B, T, 151,936]"]
+```
+
+Every layer's attention also receives the causal mask, built once per forward pass. With
+`attn_impl: sdpa`, the default, PyTorch's kernel applies causality itself and ignores that
+mask during a full forward pass. The QK-norm has one 128-wide scale for queries and one
+for keys, shared by all heads.
+
+The drawn head is tied, as in the released model and `load_qwen3_base`. The trainer's
+default and every shipped Qwen3 recipe untie it, which gives the vocabulary projection its
+own 151,936 × 1,024 matrix.
 
 ## Modules
 
