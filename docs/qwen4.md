@@ -416,7 +416,11 @@ mean nothing in themselves:
 - The checkpoint stores them (`layer_multipliers`), so inference uses exactly the values
   training did.
 
-Each table size is a prime: 10,000,019 for the first hash, up to 10,000,339 for the last.
+Each table size is a prime: the bigram's 8 hashes use the 1st to 8th primes above
+10,000,000 (10,000,019 … 10,000,189), the trigram's the 9th to 16th (10,000,223 …
+10,000,339). The 16 tables are regions of one table of 160,003,086 rows, which the checkpoint
+pads to 160,003,584, a multiple of 512 (the config's `make_ngram_vocab_size_divisible_by`);
+no hash reaches the last 498 rows.
 Before the start of a sequence, and before the most recent end-of-text token, the context
 reads as end-of-text, so an n-gram never reaches into the previous document. The tokenizer
 matters too: " New" with a leading space, as in running text, is a different token from
@@ -427,18 +431,24 @@ matters too: " New" with a leading space, as in running text, is a different tok
 With about 10 million rows for 6 × 10¹⁰ possible bigrams, about 6,166 possible bigrams map
 to each row of one hash. Collisions are certain. Two things keep them from erasing the signal:
 
-- **Each n-gram is hashed 8 times**, each with its own prime and its own region of the
-  table: 16 rows per position, 8 for the bigram and 8 for the trigram. A row is shared with
-  a different set of n-grams in each region. The model reads all 16 rows together, 16 × 128
-  values concatenated into one 2,048-wide vector `e`. For two given n-grams to read the same
-  vector they would have to collide in all 8 regions, which happens with odds of about
-  (1/10⁷)⁸.
+- **Each n-gram reads 8 rows**, one in each of its 8 regions of the table: 16 rows per
+  position, 8 for the bigram and 8 for the trigram. The 8 rows are not 8 independent
+  hashes. They are 8 remainders of the same mixed number, each modulo a different prime,
+  so a row is shared with a different set of n-grams in each region. The model reads all 16
+  rows together, 16 × 128 values concatenated into one 2,048-wide vector `e`.
+
+  Two n-grams share all 8 rows exactly when their mixed numbers are equal. Otherwise they
+  share at most 2: a mixed number is below 2⁶³, about 9.2 × 10¹⁸, while any 3 of the primes
+  multiply to more than 10²¹, so the difference of two mixed numbers can't be a multiple of
+  3 of them. Equal mixed numbers for different n-grams are possible but rare: among
+  WikiText-103's 9.05M distinct bigrams and 38.5M distinct trigrams (below), no two share
+  one. Two positions read the same `e` only if their bigrams and their trigrams both do.
 - **A row is trained by every n-gram that lands in it, in proportion to frequency.** In
   real text a few phrases are very common and most are rare, so a row mostly stores
   whichever frequent phrase uses it.
 
 An example, from [`scripts/qwen4_ngram_rows.py`](../scripts/qwen4_ngram_rows.py) run over
-WikiText-103's training split: 29,444 Wikipedia articles, 123.6M Qwen4 tokens. (Its text
+WikiText-103's training split: 28,472 Wikipedia articles, 123.6M Qwen4 tokens. (Its text
 has spaces around punctuation, as WikiText's does.) " York City" occurs 5,687 times. Its 8
 bigram rows are shared with these bigrams from the same corpus:
 
@@ -477,9 +487,9 @@ other n-grams trained those rows: noise, not a marker that says "unknown".
 
 The same script over the first 200 MB of TinyStories (48.0M tokens of children's stories)
 shows the case: " New York City" never occurs. Of its 8 trigram rows, 5 hold no trigram
-from that corpus. The other 3 hold " her mum replied" (22 times), "When Blur" after a line break (1) and
-" in smiles and" (1). A model trained only on this text would read untrained rows and
-another phrase's rows for " New York City".
+from that corpus. The other 3 hold " her mum replied" (22 times, beside two trigrams seen
+once), "When Blur" after a line break (1) and " in smiles and" (1). A model trained only on
+this text would read untrained rows and other phrases' rows for " New York City".
 
 This isn't a new situation at inference time. Training text is full of n-grams seen once
 or twice, whose rows are dominated by other phrases, so the model is trained throughout on
@@ -501,25 +511,13 @@ overhead" rests on the lookup. It does almost no arithmetic, and each token read
 of the table's 160M rows. Transformers' code lets the table sit on a different device from
 the rest of the model, for example in host memory.
 
-### Reproducing the example
+### Checking the example
 
-The script needs only the release's tokenizer file, not the weights. `data/` is git-ignored:
-
-```bash
-curl -L --create-dirs -o data/qwen4/tiktoken.model \
-    https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/tiktoken.model
-uv run python -m scripts.qwen4_ngram_rows --tokenizer data/qwen4/tiktoken.model --text " New York City" \
-    --corpus data/tinystories/raw/TinyStories-train.txt
-```
-
-Its tokenizer gives the same ids as the release's `tokenizer-compat/tokenizer.json` on four
+[Reproduce the Qwen4 n-gram examples](how-to/qwen4-ngram-rows.md) gives the commands. The
+script needs only the release's tokenizer file, not the weights. Its tokenizer gives the same ids as the release's `tokenizer-compat/tokenizer.json` on four
 mixed test strings. Its row numbers are identical to those of Transformers' own
 `Qwen4MoeTextNGramEmbedding`, built with the release config and given a stub in place of the
-table, on 2,000 random tokens that include 119 end-of-text boundaries. For the WikiText-103
-run, the two training Parquet files of `Salesforce/wikitext`, `wikitext-103-raw-v1`, were
-joined into one text file with `<|endoftext|>` before each article after the first. An
-article starts at each top-level title line, ` = Title = `. The file was passed with
-`--max-bytes 600000000`, which covers all of it.
+table, on 2,000 random tokens that include 119 end-of-text boundaries.
 
 ## Normalization
 
@@ -554,12 +552,9 @@ each query reads only the ones the indexer chose.
 
 - **The released weights: not feasible.** The checkpoint is 113.6 GB in bfloat16, about
   227 GB in the float32 this package trains in. The machine has 64 GB.
-- **A Qwen4 preset in the [architecture explorer](architecture-explorer.md): possible, and
-  [deferred](backlog.md#deferred-by-choice).** The explorer traces this package's own model
-  code, so Qwen4 would first have to be implemented as a family under `model/qwen4/`. Its
-  mixture-of-experts dispatch would also have to run on PyTorch's `meta` device, where
-  data-dependent shapes fail. Transformers' default eager dispatch uses `nonzero()`, which
-  raises there.
+- **A Qwen4 preset in the [architecture explorer](architecture-explorer.md): possible, but
+  it needs a Qwen4 implementation in this package first, and it is
+  [deferred](backlog.md#deferred-by-choice).**
 
 The MTP head, left out above, is one more QSA block with its own MoE and gated residuals. Its
 tensor names (`pre_fc_norm_hidden`, `pre_fc_norm_embedding`, `fc_hidden`, `fc_embedding`)

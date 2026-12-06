@@ -1,3 +1,6 @@
+# Copyright 2026 The Qwen Team and The HuggingFace Inc. team, under Apache License 2.0
+# (see LICENSES/transformers.txt). Modified: the n-gram hashing of Transformers v5.26.0's
+# Qwen4MoeTextNGramEmbedding, ported from PyTorch to NumPy, with corpus counting added.
 """Show which rows of Qwen4-35B-A3B's n-gram table a phrase reads, and what else shares them.
 
 Qwen4 hashes the bigram and trigram ending at each position into 16 rows of one shared
@@ -10,14 +13,15 @@ It needs the release's tokenizer file, about 4.8 MB, kept under the git-ignored 
     curl -L --create-dirs -o data/qwen4/tiktoken.model \
         https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/tiktoken.model
     uv run python -m scripts.qwen4_ngram_rows --tokenizer data/qwen4/tiktoken.model \
-        --corpus data/tinystories/raw/TinyStories-train.txt
+        --text " New York City" --corpus data/tinystories/raw/TinyStories-train.txt
 
 The hashing reimplements `Qwen4MoeTextNGramEmbedding` and its helpers, including the
 splitmix64 constants, from Hugging Face Transformers v5.26.0,
 src/transformers/models/qwen4_moe/modeling_qwen4_moe.py: Apache License 2.0, Copyright 2026
 The Qwen Team and The HuggingFace Inc. team. It uses the release's config: vocabulary
 248,320, n-grams up to 3, 8 hashes per n-gram size, base table size 10,000,000, seed 1234,
-and the n-gram module at the model's first (and only) PLE layer.
+table rows padded to a multiple of 512, and the n-gram module at the model's first (and
+only) PLE layer.
 """
 
 import argparse
@@ -35,6 +39,7 @@ HEADS_PER_NGRAM = 8
 NGRAM_VOCAB_BASE = 10_000_000
 SEED = 1234
 PLE_LAYER_INDEX = 0
+TABLE_ROW_MULTIPLE = 512  # `make_ngram_vocab_size_divisible_by`
 DOCUMENT_SEPARATOR = "<|endoftext|>"
 
 # The tokenizer's split pattern, from the release's tokenization_qwen4.py. Plain text uses
@@ -117,19 +122,26 @@ def shifted_tokens(tokens):
     return out
 
 
+def mixed_ids(shifted, mults, n):
+    """One number per position for the n-gram ending there: the XOR of each token id times
+    its position's multiplier. It is below 2**63, and all 8 of the n-gram's hashes reduce it.
+    """
+    mixed = shifted[0] * mults[0]
+    for s in range(1, n):
+        mixed = np.bitwise_xor(mixed, shifted[s] * mults[s])
+    return mixed
+
+
 def ngram_rows(tokens, mults, sizes, offsets, shifted=None):
     """Rows of the shared table read at each position: [len(tokens), 16].
 
-    Heads 0-7 hash the bigram ending at the position, heads 8-15 the trigram: the XOR of
-    each token id times its position's multiplier, modulo the head's prime, plus the
-    head's first row.
+    Heads 0-7 hash the bigram ending at the position, heads 8-15 the trigram: the n-gram's
+    mixed number modulo the head's prime, plus the head's first row.
     """
     shifted = shifted_tokens(tokens) if shifted is None else shifted
     blocks = []
     for n in range(2, NGRAM_SIZE + 1):
-        mixed = shifted[0] * mults[0]
-        for s in range(1, n):
-            mixed = np.bitwise_xor(mixed, shifted[s] * mults[s])
+        mixed = mixed_ids(shifted, mults, n)
         heads = slice((n - 2) * HEADS_PER_NGRAM, (n - 1) * HEADS_PER_NGRAM)
         blocks.append(mixed[:, None] % sizes[heads] + offsets[heads])
     return np.concatenate(blocks, axis=1)
@@ -166,14 +178,16 @@ def count_corpus(enc, path, max_bytes, mults, sizes, offsets, targets):
     """Count the corpus's n-grams that land in the target rows, and its distinct n-grams.
 
     `targets` maps each head to the row the phrase reads there. Returns, per head, a
-    Counter of the n-gram keys found in that row; the number of distinct bigrams and
-    trigrams; and the number of documents and tokens read.
+    Counter of the n-gram keys found in that row; per n-gram size, the number of distinct
+    n-grams and how many of them share their mixed number (and so all 8 rows) with another;
+    and the number of documents and tokens read.
     """
     with open(path, "rb") as f:
         text = f.read(max_bytes).decode("utf-8", errors="ignore")
     documents = [d for d in text.split(DOCUMENT_SEPARATOR) if d.strip()]
     found = {h: collections.Counter() for h in targets}
     keys = {2: [], 3: []}
+    mixed = {2: [], 3: []}
     n_tokens = 0
     for tokens in enc.encode_ordinary_batch(documents):
         if not tokens:
@@ -184,11 +198,21 @@ def count_corpus(enc, path, max_bytes, mults, sizes, offsets, targets):
         for n in (2, 3):
             k = ngram_keys(shifted, n)
             keys[n].append(k)
+            mixed[n].append(mixed_ids(shifted, mults, n))
             for h in range((n - 2) * HEADS_PER_NGRAM, (n - 1) * HEADS_PER_NGRAM):
                 hits = k[table[:, h] == targets[h]]
                 found[h].update(hits.tolist())
-    distinct = {n: len(np.unique(np.concatenate(keys[n]))) for n in keys}
-    return found, distinct, len(documents), n_tokens
+    distinct, same_rows = {}, {}
+    for n in keys:
+        if not keys[n]:
+            distinct[n] = same_rows[n] = 0
+            continue
+        k, first = np.unique(np.concatenate(keys[n]), return_index=True)
+        distinct[n] = len(k)
+        # Each distinct n-gram has one mixed number; the shortfall in distinct mixed numbers
+        # is the number of n-grams that read exactly the same 8 rows as another one.
+        same_rows[n] = distinct[n] - len(np.unique(np.concatenate(mixed[n])[first]))
+    return found, distinct, same_rows, len(documents), n_tokens
 
 
 def main():
@@ -198,17 +222,24 @@ def main():
     parser.add_argument("--tokenizer", required=True, help="the release's tiktoken.model")
     parser.add_argument("--corpus", help="a text file; documents separated by <|endoftext|>")
     parser.add_argument("--max-bytes", type=int, default=200_000_000)
-    parser.add_argument("--text", default="New York City")
+    parser.add_argument("--text", default=" New York City")
     args = parser.parse_args()
 
     enc = encoding(args.tokenizer)
     mults = multipliers()
     sizes, offsets = head_tables()
     print(f"multipliers (current, previous, two back): {mults}")
-    print(f"table sizes: {sizes[0]:,} … {sizes[-1]:,}; table rows in all: {sizes.sum():,}")
+    reached = int(sizes.sum())
+    padded = -(-reached // TABLE_ROW_MULTIPLE) * TABLE_ROW_MULTIPLE
+    print(f"table sizes: {sizes[0]:,} … {sizes[-1]:,}; rows the hashes reach: {reached:,}")
+    print(
+        f"rows in the checkpoint's table, padded to a multiple of {TABLE_ROW_MULTIPLE}: {padded:,}"
+    )
     print(f"possible bigrams per row of one hash: {VOCAB_SIZE**2 / sizes[0]:,.0f}\n")
 
     tokens = enc.encode_ordinary(args.text)
+    if not tokens:
+        parser.error("--text must encode to at least one token")
     shifted = shifted_tokens(tokens)
     table = ngram_rows(tokens, mults, sizes, offsets, shifted)
     print(f"{args.text!r} → tokens {[(t, enc.decode([t])) for t in tokens]}\n")
@@ -225,14 +256,15 @@ def main():
         return
     last = len(tokens) - 1
     targets = {h: int(table[last, h]) for h in range(table.shape[1])}
-    found, distinct, n_docs, n_tokens = count_corpus(
+    found, distinct, same_rows, n_docs, n_tokens = count_corpus(
         enc, args.corpus, args.max_bytes, mults, sizes, offsets, targets
     )
     print(f"corpus: first {args.max_bytes:,} bytes of {args.corpus}")
     print(f"  {n_docs:,} documents, {n_tokens:,} tokens")
     for n in (2, 3):
         print(
-            f"  distinct {n}-grams: {distinct[n]:,}, or {distinct[n] / sizes[0]:.3f} per row of one hash"
+            f"  distinct {n}-grams: {distinct[n]:,}, or {distinct[n] / sizes[0]:.3f} per row of one hash;"
+            f" {same_rows[n]:,} read the same 8 rows as another"
         )
     print()
     for n in (2, 3):

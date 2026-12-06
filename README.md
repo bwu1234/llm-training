@@ -77,6 +77,8 @@ and explanation, and the Quick start above is the starting point. What remains i
 - [View a run's metrics and samples](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/view-a-run.md)
 - [Run the checks](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/run-the-checks.md)
 - [Add a model family](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/add-a-model-family.md)
+- [Reproduce the Qwen4 n-gram examples](https://github.com/bwu1234/llm-training/blob/main/docs/how-to/qwen4-ngram-rows.md)
+  (needs only the tokenizer file)
 
 **Reference**, to look something up:
 
