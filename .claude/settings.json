@@ -1,7 +1,8 @@
 {
   "permissions": {
     "deny": [
-      "Edit(/configs/pretrain_gpt_162m.yaml)"
+      "Edit(/configs/pretrain_gpt_162m.yaml)",
+      "Edit(/tests/reference/**)"
     ]
   }
 }
