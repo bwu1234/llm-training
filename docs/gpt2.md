@@ -74,6 +74,60 @@ flowchart TD
     R2 --> Y["Output"]
 ```
 
+## End to end
+
+The diagrams above joined into one path, with layer 0 drawn out in full, at the sizes of
+the [GPT-2 small recipe](#gpt-2-small-recipe) (`configs/pretrain_gpt2_124m.yaml`,
+124,439,808 parameters). Its architecture matches OpenAI's GPT-2 small, which trained with
+dropout 0.1 where this recipe uses 0. The dotted arrows are the
+residual connections. The [Qwen3](qwen3.md#end-to-end) and [Qwen4](qwen4.md#end-to-end)
+guides draw their models the same way, for comparison.
+
+```mermaid
+flowchart TD
+    ID["Token IDs [B, T]"] --> TE["Look up each ID's row in the token embedding table (50,257 × 768): [B, T, 768]"]
+    POS["Positions 0 … T−1"] --> PE["Look up each position's row in the position embedding table (1,024 × 768): [T, 768]"]
+    TE --> ADD["Add"]
+    PE --> ADD
+    ADD --> DE["Dropout"]
+    DE -->|"x [B, T, 768]"| N1
+
+    subgraph L0["Layer 0"]
+        N1["LayerNorm, scale and shift"]
+        QKV["W_query, W_key, W_value: 768 → 768 each, with bias. Split into 12 heads × 64"]
+        AT["Causal attention: softmax(QKᵀ / √64), dropout on the weights, · V. Join the 12 heads: [B, T, 768]"]
+        AO["out_proj: 768 → 768, with bias"]
+        D1["Dropout"]
+        R1["Add: x + attention output"]
+        N2["LayerNorm, scale and shift"]
+        F1["Linear: 768 → 3,072, with bias"]
+        GE["GELU, tanh approximation"]
+        F2["Linear: 3,072 → 768, with bias"]
+        D2["Dropout"]
+        R2["Add: x + feed-forward output"]
+        N1 --> QKV
+        QKV -->|"q, k, v"| AT
+        AT --> AO --> D1 --> R1
+        R1 -->|"x [B, T, 768]"| N2
+        N2 --> F1
+        F1 -->|"[B, T, 3,072]"| GE
+        GE --> F2 --> D2 --> R2
+        R1 -.->|x| R2
+    end
+
+    DE -.->|x| R1
+    R2 -->|"[B, T, 768]"| L1["Layers 1–11: the same, each with its own weights"]
+    L1 --> FN["Final LayerNorm"]
+    FN --> HEAD["Vocabulary projection: 768 to 50,257, no bias, tied to the token embedding table"]
+    HEAD --> LOG["Next-token logits [B, T, 50,257]"]
+```
+
+The GPT 162M book preset ([Preset sizes](#preset-sizes)) differs from this diagram in four
+places: a context of 256, so the position table is 256 × 768; no bias in `W_query`, `W_key` and
+`W_value`; a vocabulary projection with its own matrix, not tied; and dropout 0.1. The
+GPT-2 small recipe sets dropout to 0, so there its dropout steps do nothing. The two also
+differ in initialization and attention kernel, which change no step in the diagram.
+
 ## Attention and block details
 
 Each attention layer projects the hidden states separately into queries, keys,
@@ -96,10 +150,11 @@ with learned scale and shift and `eps=1e-5`.
 
 By default the token embedding and output projection are **untied**: they are
 separate parameter matrices. `model.tie_embeddings: true` shares one matrix, as in GPT-2. The output projection has no bias. Query, key, and value
-projections have no bias when `qkv_bias: false`, as in the presets. The attention
+projections have no bias when `qkv_bias: false`, as in the smoke and 162M presets; the
+GPT-2 small recipe sets `qkv_bias: true`. The attention
 output projection and both feed-forward linear layers include biases.
 `drop_rate` controls embedding, attention-probability, and residual dropout;
-both presets use 0.1. Dropout is disabled in evaluation mode.
+the smoke and 162M presets use 0.1 and the GPT-2 small recipe uses 0. Dropout is disabled in evaluation mode.
 
 ## Preset sizes
 

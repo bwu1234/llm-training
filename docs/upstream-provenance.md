@@ -1,12 +1,13 @@
 # Upstream provenance
 
-Two upstream repositories, each with its own license, shipped unchanged under `LICENSES/` and
+Three upstream repositories, each with its own license, shipped unchanged under `LICENSES/` and
 installed with the wheel:
 
 | Repository | License file | Derived code |
 | --- | --- | --- |
 | LLMs-from-scratch | [`LICENSES/LLMs-from-scratch.txt`](../LICENSES/LLMs-from-scratch.txt) | `model/gpt2/`, `data/dataset.py`, `data/instructions.py`, `lm/generation.py`, `lm/loss.py`, `lm/monitoring.py` |
 | reasoning-from-scratch | [`LICENSES/reasoning-from-scratch.txt`](../LICENSES/reasoning-from-scratch.txt) | `model/qwen3/`, `reasoning/grading.py`, `reasoning/grpo.py`, `reasoning/distill.py`, and the recipe of `reasoning/trainer.py` |
+| Hugging Face Transformers | [`LICENSES/transformers.txt`](../LICENSES/transformers.txt) | `scripts/qwen4_ngram_rows.py`, outside the package (see [below](#qwen4-n-gram-hashing-transformers)) |
 
 Each derived file's header names its license file.
 
@@ -181,3 +182,14 @@ The rest of chapter 8's recipe is reproduced by the next-token trainer rather th
 over-length examples as `filter_examples_by_max_len` does, and prompt-masked targets give the
 same loss and gradient as `compute_example_loss` (tests against the frozen copies). Batch
 order comes from the trainer's seeded shuffle, not `random.Random(seed)`.
+
+## Qwen4 n-gram hashing (Transformers)
+
+Source: [huggingface/transformers](https://github.com/huggingface/transformers), tag
+`v5.26.0`, `src/transformers/models/qwen4_moe/modeling_qwen4_moe.py`. Its license is copied
+from the same tag.
+
+`scripts/qwen4_ngram_rows.py` reimplements the hashing of `Qwen4MoeTextNGramEmbedding` in
+NumPy: the splitmix64 multipliers, the primes after the base table size, the
+end-of-text-aware shift and the per-head modulo. The script is a documentation tool, not part
+of the package, so `upstream-provenance.json` and run provenance don't list it.
